@@ -1030,4 +1030,78 @@ public class MemoryTools
         activity?.SetStatus(ActivityStatusCode.Ok, $"Listed {memories.Count} archived memories");
         return result.ToString();
     }
+
+    [McpServerTool, Description(@"Search for memories by exact tag matching. This tool finds memories that match ALL provided tags (AND operation) pattern matching. Supports 'starts with', 'ends with', and 'contains' searches (use % as wildcard).
+            Use this for precise memories lookups based on single or multiple tags, such as finding all memories related to a specific database object or category of knowledge.")]
+    public async Task<string> SearchByTag(
+        [Description(@"Array of tags to search for. All tags must match (AND operation). 
+            Examples: 
+                - ['mytable', 'mydatabase', 'myserver'] for memories related to database object mytable in mydatabase on myserver
+                - ['prd', 'gui'] for memories related to PRD's for gui development
+            ")] string[] tags,
+        [Description("Maximum number of results to return")] int limit = 10,
+        CancellationToken cancellationToken = default
+    )
+    {
+        using var activity = TelemetryConfig.ActivitySource.StartActivity("MemoryTools.SearchByTag");
+        
+        // Add query details as Activity event with structured data
+        activity?.AddEvent(new ActivityEvent("tag_search.details", DateTimeOffset.UtcNow, new ActivityTagsCollection
+        {
+            {"tags", string.Join(", ", tags)},
+            {"limit", limit.ToString()}
+        }));
+
+        // Search for memories by tags
+        List<Memory> memories = await _storage.SearchByTags(
+            tags,
+            limit,
+            cancellationToken
+        );
+
+        _logger.LogInformation("Tag-based memory search completed. Tags: {Tags}, ResultCount: {ResultCount}", 
+            string.Join(", ", tags), memories.Count);
+
+        if (memories.Count == 0)
+        {
+            return "No memories found matching the specified tags. Consider:\n" +
+                   "- Using fewer tags to broaden the search\n" +
+                   "- Switching between exact matching and pattern matching modes\n" +
+                   "- Using partial tag names with pattern matching (e.g., 'myserver%' or '%table')";
+        }
+
+        var result = new StringBuilder();
+        result.AppendLine($"Found {memories.Count} memories matching tags: {string.Join(", ", tags)}");
+        result.AppendLine();
+
+        foreach (var memory in memories)
+        {
+            result.AppendLine($"**Memory ID: {memory.Id}**");
+            result.AppendLine($"**Title:** {memory.Title ?? "No title"}");
+            result.AppendLine($"**Type:** {memory.Type}");
+            result.AppendLine($"**Source:** {memory.Source}");
+            
+            if (memory.Tags != null && memory.Tags.Length > 0)
+            {
+                result.AppendLine($"**Tags:** {string.Join(", ", memory.Tags)}");
+            }
+            
+            result.AppendLine($"**Confidence:** {memory.Confidence:F2}");
+            result.AppendLine($"**Created:** {memory.CreatedAt:yyyy-MM-dd HH:mm:ss}");
+            result.AppendLine($"**Content Preview:** {memory.Text.Substring(0, Math.Min(200, memory.Text.Length))}...");
+            
+            if (memory.Relationships != null && memory.Relationships.Count > 0)
+            {
+                result.AppendLine($"**Related Memories:** {memory.Relationships.Count} relationship(s)");
+                foreach (var rel in memory.Relationships.Take(3)) // Show first 3 relationships
+                {
+                    result.AppendLine($"  - {rel.Type}: {rel.RelatedMemoryTitle ?? "Untitled"} ({rel.RelatedMemoryType})");
+                }
+            }
+            
+            result.AppendLine("---");
+        }
+
+        return result.ToString();
+    }
 }

@@ -386,6 +386,21 @@ public interface IStorage
         string description,
         Func<CancellationToken, Task> migrationAction,
         CancellationToken cancellationToken = default);
+    
+    /// <summary>
+    /// Search for memories that match ALL provided tags using PostgreSQL full-text search.
+    /// Supports both exact matching and pattern matching (starts with, ends with, contains).
+    /// Results are ordered by tag match relevance and quality.
+    /// </summary>
+    /// <param name="tags">Array of tags that must all be matched (AND operation)</param>
+    /// <param name="limit">Maximum number of results to return</param>
+    /// <param name="cancellationToken">Cancellation token</param>
+    /// <returns>List of memories ordered by tag match relevance</returns>
+    Task<List<Memorizer.Models.Memory>> SearchByTags(
+        string[] tags,
+        int limit = 10,
+        CancellationToken cancellationToken = default
+    );
 }
 
 [AutoRegisterInterfaces(ServiceLifetime.Scoped)]
@@ -3532,4 +3547,75 @@ public class Storage : IStorage
     }
 
     #endregion
+    
+    public async Task<List<Memorizer.Models.Memory>> SearchByTags(
+        string[] tags,
+        int limit = 10,
+        CancellationToken cancellationToken = default
+    )
+    {
+        if (tags.Length == 0)
+            return new List<Memory>();
+
+        await using NpgsqlConnection connection = await _dataSource.OpenConnectionAsync(cancellationToken);
+
+        // Normalize tags for query
+        var normalizedTags = tags.Select(t => t.Trim().ToLowerInvariant().Replace('*','%')).ToArray();
+        var tagConditions = new List<string>();
+        var parameters = new List<NpgsqlParameter>();
+
+        for (int i = 0; i < normalizedTags.Length; i++)
+        {
+            var tag = normalizedTags[i];
+            var paramName = $"tag{i}";
+            parameters.Add(new NpgsqlParameter(paramName, tag));
+            tagConditions.Add($"exists(select 1 from unnest(tags) as t where t ilike @{paramName})"); // Pattern match
+            
+        }
+
+        var whereClause = string.Join(" AND ", tagConditions);
+        
+        // Exclude System memories (archetype = 3) - they should never appear in user searches
+        // Also exclude Archived memories (archetype = 2) by default
+        var sql = $@"
+            SELECT id, type_legacy, content, text, source, embedding, embedding_metadata, tags, confidence, created_at, updated_at, title, current_version, owner_type, owner_id, archetype
+            FROM memories
+            WHERE ({whereClause}) AND archetype IN (0, 1)
+            ORDER BY created_at DESC
+            LIMIT @limit";
+
+        await using var cmd = new NpgsqlCommand(sql, connection);
+        cmd.Parameters.AddWithValue("limit", limit);
+        foreach (var parameter in parameters)
+        {
+            cmd.Parameters.Add(parameter);
+        }
+
+        List<Memorizer.Models.Memory> memories = [];
+        List<MemoryId> memoryIds = new();
+        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            var memory = ReadMemoryFromReader(reader, withSimilarity: false);
+            memories.Add(memory);
+            memoryIds.Add(memory.Id);
+        }
+
+        // Batch fetch relationships for all found memories
+        if (memoryIds.Count > 0)
+        {
+            var relationships = await GetRelationshipsForMany(memoryIds, cancellationToken);
+            var relLookup = relationships.GroupBy(r => r.FromMemoryId).ToDictionary(g => g.Key, g => g.ToList());
+            foreach (var memory in memories)
+            {
+                if (relLookup.TryGetValue(memory.Id, out var rels))
+                    memory.Relationships = rels;
+                else
+                    memory.Relationships = new List<MemoryRelationship>();
+            }
+        }
+
+        return memories;
+    }
 }

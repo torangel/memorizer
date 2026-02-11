@@ -693,6 +693,20 @@ public class MemoryController : ControllerBase
             Errors = errors
         });
     }
+    
+    /// <summary>
+    /// Search for memories by exact tag match
+    /// Can be used to find a single memory by a unique tag
+    /// </summary>
+    [HttpGet("search/tags")]
+    public async Task<ActionResult<List<Memory>>> SearchMemoriesByTags([FromQuery] string[] tags,[FromQuery] int limit = 10)
+    {
+        if (tags.Length == 0)
+            return BadRequest("Tags parameter is required.");
+            
+        var memories = await _storage.SearchByTags(tags,limit);
+        return Ok(memories);
+    }
 }
 
 /// <summary>

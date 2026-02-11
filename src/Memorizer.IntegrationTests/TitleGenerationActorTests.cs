@@ -332,6 +332,9 @@ public class TitleGenerationActorTests : TestKit
 
         public Task<bool> ExecuteDataMigrationIfNeededAsync(string migrationName, string description, Func<CancellationToken, Task> migrationAction, CancellationToken cancellationToken = default)
             => Task.FromResult(false);
+
+        public Task<List<Memory>> SearchByTags(string[] tags, int limit = 10, CancellationToken cancellationToken = default)
+            => throw new NotImplementedException("Test mock");
     }
 
     /// <summary>
@@ -355,5 +358,4 @@ public class TitleGenerationActorTests : TestKit
 
         public void Dispose() { }
     }
-
-} 
+}
